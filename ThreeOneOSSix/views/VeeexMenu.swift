@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 import AVFoundation
 import AudioToolbox
 
@@ -40,15 +41,17 @@ enum VeeexSound {
 enum VeeexSupport {
     static let rangeText = "iOS 17.0 a 27.2.1"
     private static let minimumMajor = 17
-    private static let maximum = (major: 27, minor: 2, patch: 1)
+    private static let maximumMajor = 27
+    private static let maximumMinor = 2
+    private static let maximumPatch = 1
 
     static var isSupported: Bool {
         let v = AppInfo.versionTuple
         if v.major < minimumMajor { return false }
-        if v.major > maximum.major { return false }
-        if v.major == maximum.major {
-            if v.minor > maximum.minor { return false }
-            if v.minor == maximum.minor && v.patch > maximum.patch { return false }
+        if v.major > maximumMajor { return false }
+        if v.major == maximumMajor {
+            if v.minor > maximumMinor { return false }
+            if v.minor == maximumMinor && v.patch > maximumPatch { return false }
         }
         return true
     }
@@ -369,7 +372,7 @@ struct VeeexSection<Content: View>: View {
 struct VeeexSupportBadge: View {
     var body: some View {
         let ok = VeeexSupport.isSupported
-        HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             Image(systemName: ok ? "checkmark.seal.fill" : "xmark.seal.fill")
                 .foregroundStyle(ok ? VeeexTheme.good : VeeexTheme.bad)
             VStack(alignment: .leading, spacing: 1) {
@@ -427,21 +430,29 @@ struct VeeexRootView: View {
                 VeeexKeyView(
                     storedKey: storedKey,
                     expiry: expiryStamp,
-                    onSave: { key in
-                        storedKey = key
-                        expiryStamp = VeeexKey.expiry(for: key, previous: expiryStamp)
-                        showKeyScreen = false
-                    },
-                    onDelete: {
-                        storedKey = ""
-                        expiryStamp = 0
-                    },
-                    onEnter: isActive ? { showKeyScreen = false } : nil
+                    onSave: save,
+                    onDelete: delete,
+                    onEnter: enter
                 )
             }
         }
         .tint(VeeexTheme.accent)
         .preferredColorScheme(.dark)
+    }
+
+    private func save(_ key: String) {
+        storedKey = key
+        expiryStamp = VeeexKey.expiry(for: key, previous: expiryStamp)
+        showKeyScreen = false
+    }
+
+    private func delete() {
+        storedKey = ""
+        expiryStamp = 0
+    }
+
+    private func enter() {
+        showKeyScreen = false
     }
 }
 
@@ -450,7 +461,7 @@ struct VeeexKeyView: View {
     var expiry: Double
     var onSave: (String) -> Void
     var onDelete: () -> Void
-    var onEnter: (() -> Void)?
+    var onEnter: () -> Void
 
     @State private var key = ""
     @State private var error: String?
@@ -499,7 +510,7 @@ struct VeeexKeyView: View {
                 Spacer()
             }
 
-            if let onEnter, storedActive {
+            if storedActive {
                 Button(action: onEnter) {
                     Text("ENTRAR")
                         .font(.system(size: 14, weight: .bold))
@@ -811,7 +822,7 @@ struct VeeexMenuView: View {
         }
     }
 
-    private func run(_ label: String, @escaping work: () throws -> Void) {
+    private func run(_ label: String, _ work: @escaping () throws -> Void) {
         busy = true
         errorText = nil
         status = label
