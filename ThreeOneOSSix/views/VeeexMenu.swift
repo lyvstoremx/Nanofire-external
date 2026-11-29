@@ -243,7 +243,7 @@ enum VeeexAim: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .cuello, .cuelloAntena: return "Cuello"
         case .head, .headAntena: return "Cabeza"
-        case .drag, .dragAntena: return "Arrastre"
+        case .drag, .dragAntena: return "Drag"
         case .pecho, .pechoAntena: return "Pecho"
         }
     }
