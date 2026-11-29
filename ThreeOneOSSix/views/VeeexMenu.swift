@@ -146,7 +146,7 @@ enum VeeexAuth {
             }
             let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             if http.statusCode == 200, (body["ok"] as? Bool) == true {
-                let expiry = (body["expiresAt"] as? NSNumber)?.doubleValue ?? 0
+                let expiry = ((body["expiresAt"] as? NSNumber)?.doubleValue ?? 0) / 1000
                 return Outcome(ok: true, expiresAt: expiry, message: "")
             }
             return Outcome(ok: false, expiresAt: nil, message: reason(body["reason"] as? String))
