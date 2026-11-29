@@ -8,6 +8,8 @@
 import SwiftUI
 import UIKit
 import ObjectiveC
+import CryptoKit
+import Security
 import AVFoundation
 import AudioToolbox
 
@@ -64,6 +66,106 @@ enum VeeexLauncher {
     }
 }
 
+// MARK: - Huella del dispositivo
+
+enum VeeexHWID {
+    private static let service = "com.lyvstoremx.nanofire.hwid"
+    private static let account = "device"
+
+    static var value: String {
+        let base = storedUUID() ?? createUUID()
+        let vendor = UIDevice.current.identifierForVendor?.uuidString ?? ""
+        let raw = [base, vendor, AppInfo.machineName, UIDevice.current.systemVersion]
+            .joined(separator: "|")
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func storedUUID() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var output: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &output) == errSecSuccess,
+              let data = output as? Data,
+              let value = String(data: data, encoding: .utf8) else { return nil }
+        return value
+    }
+
+    private static func createUUID() -> String {
+        let value = UUID().uuidString
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = Data(value.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+        return value
+    }
+}
+
+// MARK: - Servidor
+
+enum VeeexAuth {
+    static let endpoint = URL(string: "https://nanofire-keys.lyvstoremxweb.workers.dev/validate")!
+    static let appSecret = "NANO-8471-KQ2M"
+
+    struct Outcome {
+        let ok: Bool
+        let expiresAt: Double?
+        let message: String
+    }
+
+    static func check(_ key: String) async -> Outcome {
+        let normalized = VeeexKey.normalize(key)
+        if normalized == VeeexKey.master {
+            return Outcome(ok: true, expiresAt: 0, message: "")
+        }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue(appSecret, forHTTPHeaderField: "x-app-secret")
+        request.httpBody = try? JSONSerialization.data(
+            withJSONObject: ["key": normalized, "hwid": VeeexHWID.value]
+        )
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                return Outcome(ok: false, expiresAt: nil, message: "Respuesta inválida")
+            }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            if http.statusCode == 200, (body["ok"] as? Bool) == true {
+                let expiry = (body["expiresAt"] as? NSNumber)?.doubleValue ?? 0
+                return Outcome(ok: true, expiresAt: expiry, message: "")
+            }
+            return Outcome(ok: false, expiresAt: nil, message: reason(body["reason"] as? String))
+        } catch {
+            return Outcome(ok: false, expiresAt: nil, message: "Sin conexión")
+        }
+    }
+
+    private static func reason(_ value: String?) -> String {
+        switch value {
+        case "unknown": return "Key inválida"
+        case "expired": return "Key vencida"
+        case "device_mismatch": return "Key en otro dispositivo"
+        case "unauthorized": return "App no autorizada"
+        default: return "No se pudo validar"
+        }
+    }
+}
+
 // MARK: - Soporte
 
 enum VeeexSupport {
@@ -94,7 +196,6 @@ enum VeeexSupport {
 enum VeeexKey {
     static let master = "LEVIADMIN"
     private static let pattern = #"^NANO-[A-Z0-9]{4}-[A-Z0-9]{4}$"#
-    static let trialDuration: TimeInterval = 7 * 24 * 3600
 
     static func normalize(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -104,12 +205,6 @@ enum VeeexKey {
         let value = normalize(key)
         if value == master { return true }
         return value.range(of: pattern, options: .regularExpression) != nil
-    }
-
-    static func expiry(for key: String, previous: Double) -> Double {
-        if normalize(key) == master { return 0 }
-        if previous > 0 { return previous }
-        return Date().addingTimeInterval(trialDuration).timeIntervalSince1970
     }
 
     static func isActive(_ key: String, expiry: Double) -> Bool {
@@ -466,11 +561,25 @@ struct VeeexRootView: View {
         }
         .tint(VeeexTheme.accent)
         .preferredColorScheme(.dark)
+        .task { await revalidate() }
     }
 
-    private func save(_ key: String) {
+    private func revalidate() async {
+        guard !storedKey.isEmpty else { return }
+        let outcome = await VeeexAuth.check(storedKey)
+        await MainActor.run {
+            if outcome.ok {
+                if let expiry = outcome.expiresAt { expiryStamp = expiry }
+            } else if outcome.message != "Sin conexión" {
+                delete()
+                showKeyScreen = true
+            }
+        }
+    }
+
+    private func save(_ key: String, _ expiry: Double) {
         storedKey = key
-        expiryStamp = VeeexKey.expiry(for: key, previous: expiryStamp)
+        expiryStamp = expiry
         showKeyScreen = false
     }
 
@@ -487,12 +596,13 @@ struct VeeexRootView: View {
 struct VeeexKeyView: View {
     var storedKey: String
     var expiry: Double
-    var onSave: (String) -> Void
+    var onSave: (String, Double) -> Void
     var onDelete: () -> Void
     var onEnter: () -> Void
 
     @State private var key = ""
     @State private var error: String?
+    @State private var busy = false
 
     private var hasStored: Bool { !storedKey.isEmpty }
     private var storedActive: Bool { VeeexKey.isActive(storedKey, expiry: expiry) }
@@ -606,17 +716,21 @@ struct VeeexKeyView: View {
             }
 
             Button(action: save) {
-                Text("GUARDAR KEY")
-                    .font(.system(size: 15, weight: .bold))
-                    .tracking(2)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(VeeexTheme.accent)
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(color: VeeexTheme.accent.opacity(0.45), radius: 14)
+                HStack(spacing: 8) {
+                    if busy { ProgressView().tint(.white) }
+                    Text("GUARDAR KEY")
+                        .font(.system(size: 15, weight: .bold))
+                        .tracking(2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(VeeexTheme.accent)
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .shadow(color: VeeexTheme.accent.opacity(0.45), radius: 14)
             }
             .buttonStyle(.plain)
+            .disabled(busy)
         }
     }
 
@@ -627,8 +741,21 @@ struct VeeexKeyView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             return
         }
-        VeeexSound.play("on")
-        onSave(value)
+        busy = true
+        error = nil
+        Task {
+            let outcome = await VeeexAuth.check(value)
+            await MainActor.run {
+                busy = false
+                if outcome.ok {
+                    VeeexSound.play("on")
+                    onSave(value, outcome.expiresAt ?? 0)
+                } else {
+                    error = outcome.message
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                }
+            }
+        }
     }
 }
 
