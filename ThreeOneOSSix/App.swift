@@ -81,7 +81,7 @@ struct ThreeOneOSSixApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                ContentView()
+                VeeexRootView()
                     .environmentObject(appState)
                     .environmentObject(patchDraftCoordinator)
                     .environmentObject(fileOperationCoordinator)
@@ -152,10 +152,10 @@ struct ThreeOneOSSixApp: App {
             .onChange(of: scenePhase) { phase in
                 guard phase == .active, !showOnboarding else { return }
                 appState.detectSupport()
-                // 3.2.4: also probe for updates on foreground switches —
-                // the cold-start check alone misses releases published
-                // while the app idles in the background. Throttled to one
-                // probe per 30 minutes; failures stay silent here.
+                // 3.2.4: also probe for updates on foreground switches — the
+                // cold-start check alone misses releases published while the
+                // app idles in the background. Throttled to one probe per 30
+                // minutes; failures stay silent here.
                 checkForUpdateThrottled()
             }
             .onOpenURL { url in
