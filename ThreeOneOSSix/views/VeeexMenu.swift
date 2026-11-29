@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UIKit
+import ObjectiveC
 import AVFoundation
 import AudioToolbox
 
@@ -33,6 +34,33 @@ enum VeeexSound {
             }
         }
         AudioServicesPlaySystemSound(name == "on" ? 1104 : 1105)
+    }
+}
+
+// MARK: - Lanzador
+
+enum VeeexLauncher {
+    static let freeFireBundleID = "com.dts.freefireth"
+
+    @discardableResult
+    static func openFreeFire() -> Bool {
+        if openWithWorkspace(bundleID: freeFireBundleID) { return true }
+        if let url = URL(string: "freefire://") {
+            UIApplication.shared.open(url)
+            return true
+        }
+        return false
+    }
+
+    private static func openWithWorkspace(bundleID: String) -> Bool {
+        guard let cls: AnyObject = NSClassFromString("LSApplicationWorkspace") else { return false }
+        guard let workspace = cls.perform?(NSSelectorFromString("defaultWorkspace"))?
+            .takeUnretainedValue() else { return false }
+        _ = workspace.perform?(
+            NSSelectorFromString("openApplicationWithBundleID:"),
+            with: bundleID as NSString
+        )
+        return true
     }
 }
 
@@ -619,6 +647,7 @@ struct VeeexMenuView: View {
     @State private var status: String?
     @State private var errorText: String?
     @State private var applied = false
+    @State private var showDone = false
 
     private var aim: VeeexAim? { VeeexAim(rawValue: aimRaw) }
 
@@ -642,10 +671,10 @@ struct VeeexMenuView: View {
                     statusBar
 
                     VeeexSection(title: "AIMBOT", subtitle: "solo uno a la vez") {
-                        ForEach(VeeexAim.withoutAntenna) { row(for: $0) }
+                        ForEach(VeeexAim.withoutAntenna) { aimRow($0) }
                     }
                     VeeexSection(title: "AIMBOT CON ANTENA", subtitle: "reemplaza al anterior") {
-                        ForEach(VeeexAim.withAntenna) { row(for: $0) }
+                        ForEach(VeeexAim.withAntenna) { aimRow($0) }
                     }
                     VeeexSection(title: "HOLOGRAMAS", subtitle: "se pueden mezclar") {
                         holoRow("Armas", isOn: $holoArmas)
@@ -671,6 +700,11 @@ struct VeeexMenuView: View {
                 .padding(20)
             }
             .background(VeeexTheme.background.ignoresSafeArea())
+            .overlay {
+                if showDone {
+                    doneBadge
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -691,6 +725,31 @@ struct VeeexMenuView: View {
                 Text(errorText ?? "")
             }
         }
+    }
+
+    private var doneBadge: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 56))
+                .foregroundStyle(VeeexTheme.good)
+                .shadow(color: VeeexTheme.good.opacity(0.9), radius: 22)
+            Text("LISTO")
+                .font(.system(size: 32, weight: .black))
+                .tracking(5)
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 38)
+        .padding(.vertical, 30)
+        .background(
+            RoundedRectangle(cornerRadius: 26)
+                .fill(VeeexTheme.surface.opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 26)
+                .stroke(VeeexTheme.good, lineWidth: 2)
+        )
+        .shadow(color: VeeexTheme.good.opacity(0.55), radius: 34)
+        .transition(.scale(scale: 0.85).combined(with: .opacity))
     }
 
     private var licenseBar: some View {
@@ -726,18 +785,18 @@ struct VeeexMenuView: View {
         .padding(.horizontal, 2)
     }
 
-    private func row(for option: VeeexAim) -> some View {
-        Button {
-            aimRaw = (aim == option) ? "" : option.rawValue
-            UISelectionFeedbackGenerator().selectionChanged()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: aim == option ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(aim == option ? VeeexTheme.accent : VeeexTheme.textSecondary)
+    private func aimRow(_ option: VeeexAim) -> some View {
+        Toggle(isOn: Binding(
+            get: { aim == option },
+            set: { isOn in
+                aimRaw = isOn ? option.rawValue : ""
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+        )) {
+            HStack(spacing: 8) {
                 Text(option.label)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
-                Spacer()
                 if option.hasAntenna {
                     Text("ANTENA")
                         .font(.system(size: 8, weight: .heavy))
@@ -748,10 +807,9 @@ struct VeeexMenuView: View {
                         .overlay(Capsule().stroke(VeeexTheme.accent.opacity(0.5), lineWidth: 1))
                 }
             }
-            .contentShape(Rectangle())
-            .padding(.vertical, 7)
         }
-        .buttonStyle(.plain)
+        .tint(VeeexTheme.accent)
+        .padding(.vertical, 5)
     }
 
     private func holoRow(_ title: String, isOn: Binding<Bool>) -> some View {
@@ -802,6 +860,30 @@ struct VeeexMenuView: View {
             }
             .buttonStyle(.plain)
             .disabled(busy || !applied)
+
+            Button {
+                VeeexSound.play("on")
+                VeeexLauncher.openFreeFire()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 12))
+                    Text("ABRIR FREE FIRE")
+                        .font(.system(size: 13, weight: .bold))
+                        .tracking(1.5)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(VeeexTheme.surface)
+                .foregroundStyle(VeeexTheme.accent)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(VeeexTheme.accent.opacity(0.55), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
         }
     }
 
@@ -833,7 +915,17 @@ struct VeeexMenuView: View {
                 await MainActor.run {
                     busy = false
                     applied = active
-                    status = "Listo"
+                    status = nil
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.7)) {
+                        showDone = true
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                await MainActor.run {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        showDone = false
+                    }
                 }
             } catch {
                 await MainActor.run {
