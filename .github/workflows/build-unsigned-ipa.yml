@@ -16,6 +16,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Normalize app icon
+        run: |
+          ICON=$(find ThreeOneOSSix/Assets.xcassets/AppIcon.appiconset -name '*.png' | head -1)
+          if [ -n "$ICON" ]; then
+            sips -z 1024 1024 "$ICON" --out "$ICON" >/dev/null
+            sips -s format png "$ICON" --out "$ICON" >/dev/null
+            echo "icono normalizado: $ICON"
+          fi
+
       - name: Show Xcode and scheme
         run: |
           xcodebuild -version
