@@ -16,6 +16,8 @@ enum VeeexTheme {
     static let surface = Color(red: 0.06, green: 0.08, blue: 0.12)
     static let accent = Color(red: 0.13, green: 0.58, blue: 1.0)
     static let textSecondary = Color(white: 0.62)
+    static let good = Color(red: 0.20, green: 0.85, blue: 0.45)
+    static let bad = Color(red: 1.0, green: 0.32, blue: 0.32)
 }
 
 enum VeeexSound {
@@ -33,11 +35,35 @@ enum VeeexSound {
     }
 }
 
+// MARK: - Soporte
+
+enum VeeexSupport {
+    static let rangeText = "iOS 17.0 a 27.2.1"
+    private static let minimumMajor = 17
+    private static let maximum = (major: 27, minor: 2, patch: 1)
+
+    static var isSupported: Bool {
+        let v = AppInfo.versionTuple
+        if v.major < minimumMajor { return false }
+        if v.major > maximum.major { return false }
+        if v.major == maximum.major {
+            if v.minor > maximum.minor { return false }
+            if v.minor == maximum.minor && v.patch > maximum.patch { return false }
+        }
+        return true
+    }
+
+    static var currentText: String {
+        "iOS \(AppInfo.osVersion)"
+    }
+}
+
 // MARK: - Keys
 
 enum VeeexKey {
     static let master = "LEVIADMIN"
     private static let pattern = #"^NANO-[A-Z0-9]{4}-[A-Z0-9]{4}$"#
+    static let trialDuration: TimeInterval = 7 * 24 * 3600
 
     static func normalize(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -47,6 +73,30 @@ enum VeeexKey {
         let value = normalize(key)
         if value == master { return true }
         return value.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    static func expiry(for key: String, previous: Double) -> Double {
+        if normalize(key) == master { return 0 }
+        if previous > 0 { return previous }
+        return Date().addingTimeInterval(trialDuration).timeIntervalSince1970
+    }
+
+    static func isActive(_ key: String, expiry: Double) -> Bool {
+        guard isValidFormat(key) else { return false }
+        if normalize(key) == master { return true }
+        return expiry > Date().timeIntervalSince1970
+    }
+
+    static func remainingText(_ expiry: Double) -> String {
+        if expiry <= 0 { return "Permanente" }
+        let left = Int(expiry - Date().timeIntervalSince1970)
+        if left <= 0 { return "Vencida" }
+        let days = left / 86400
+        let hours = (left % 86400) / 3600
+        let minutes = (left % 3600) / 60
+        let seconds = left % 60
+        if days > 0 { return "\(days)d \(hours)h \(minutes)m" }
+        return String(format: "%02dh %02dm %02ds", hours, minutes, seconds)
     }
 }
 
@@ -316,18 +366,78 @@ struct VeeexSection<Content: View>: View {
     }
 }
 
-// MARK: - Puerta
+struct VeeexSupportBadge: View {
+    var body: some View {
+        let ok = VeeexSupport.isSupported
+        HStack(spacing: 8) {
+            Image(systemName: ok ? "checkmark.seal.fill" : "xmark.seal.fill")
+                .foregroundStyle(ok ? VeeexTheme.good : VeeexTheme.bad)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ok ? "Soportado" : "No soportado")
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(1)
+                    .foregroundStyle(ok ? VeeexTheme.good : VeeexTheme.bad)
+                Text(ok ? "Tu \(VeeexSupport.currentText) está dentro del rango" : "Solo \(VeeexSupport.rangeText) · tienes \(VeeexSupport.currentText)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(VeeexTheme.textSecondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(VeeexTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke((ok ? VeeexTheme.good : VeeexTheme.bad).opacity(0.35), lineWidth: 1)
+        )
+    }
+}
+
+struct VeeexCountdown: View {
+    let expiry: Double
+    var size: CGFloat = 11
+
+    var body: some View {
+        TimelineView(.periodic(from: Date(), by: 1)) { _ in
+            Text(VeeexKey.remainingText(expiry))
+                .font(.system(size: size, weight: .bold, design: .monospaced))
+                .foregroundStyle(expiry <= 0 ? VeeexTheme.good : VeeexTheme.accent)
+        }
+    }
+}
+
+// MARK: - Raíz
 
 struct VeeexRootView: View {
     @AppStorage("veeex.key") private var storedKey = ""
+    @AppStorage("veeex.expiry") private var expiryStamp = 0.0
+    @State private var showKeyScreen = false
+
+    private var isActive: Bool {
+        VeeexKey.isActive(storedKey, expiry: expiryStamp)
+    }
 
     var body: some View {
         ZStack {
             VeeexTheme.background.ignoresSafeArea()
-            if VeeexKey.isValidFormat(storedKey) {
-                VeeexMenuView { storedKey = "" }
+            if isActive && !showKeyScreen {
+                VeeexMenuView { showKeyScreen = true }
             } else {
-                VeeexKeyView { storedKey = $0 }
+                VeeexKeyView(
+                    storedKey: storedKey,
+                    expiry: expiryStamp,
+                    onSave: { key in
+                        storedKey = key
+                        expiryStamp = VeeexKey.expiry(for: key, previous: expiryStamp)
+                        showKeyScreen = false
+                    },
+                    onDelete: {
+                        storedKey = ""
+                        expiryStamp = 0
+                    },
+                    onEnter: isActive ? { showKeyScreen = false } : nil
+                )
             }
         }
         .tint(VeeexTheme.accent)
@@ -336,66 +446,142 @@ struct VeeexRootView: View {
 }
 
 struct VeeexKeyView: View {
-    var onActivate: (String) -> Void
+    var storedKey: String
+    var expiry: Double
+    var onSave: (String) -> Void
+    var onDelete: () -> Void
+    var onEnter: (() -> Void)?
 
     @State private var key = ""
     @State private var error: String?
 
+    private var hasStored: Bool { !storedKey.isEmpty }
+    private var storedActive: Bool { VeeexKey.isActive(storedKey, expiry: expiry) }
+
     var body: some View {
         ScrollView {
-            VStack(spacing: 26) {
-                Spacer(minLength: 44)
+            VStack(spacing: 20) {
+                Spacer(minLength: 36)
                 VeeexLogo()
+                VeeexSupportBadge()
 
-                VStack(spacing: 10) {
-                    TextField("NANO-XXXX-XXXX", text: $key)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(14)
-                        .background(VeeexTheme.surface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(VeeexTheme.accent.opacity(0.4), lineWidth: 1)
-                        )
-                        .onChange(of: key) { newValue in
-                            let normalized = VeeexKey.normalize(newValue)
-                            if normalized != newValue { key = normalized }
-                            error = nil
-                        }
-
-                    if let error {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    Button(action: activate) {
-                        Text("ACTIVAR")
-                            .font(.system(size: 15, weight: .bold))
-                            .tracking(2)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(VeeexTheme.accent)
-                            .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                            .shadow(color: VeeexTheme.accent.opacity(0.45), radius: 14)
-                    }
-                    .buttonStyle(.plain)
+                if hasStored {
+                    savedPanel
+                } else {
+                    editor
                 }
 
                 VeeexContacts()
-                Spacer(minLength: 24)
+                Spacer(minLength: 20)
             }
-            .padding(24)
+            .padding(22)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onAppear { key = storedKey }
     }
 
-    private func activate() {
+    private var savedPanel: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Image(systemName: storedActive ? "key.fill" : "key.slash.fill")
+                    .foregroundStyle(storedActive ? VeeexTheme.good : VeeexTheme.bad)
+                Text(storedKey)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(.white)
+                Spacer()
+            }
+
+            HStack(spacing: 6) {
+                Text(storedActive ? "Vence en" : "Vencida")
+                    .font(.system(size: 10))
+                    .foregroundStyle(VeeexTheme.textSecondary)
+                VeeexCountdown(expiry: expiry)
+                Spacer()
+            }
+
+            if let onEnter, storedActive {
+                Button(action: onEnter) {
+                    Text("ENTRAR")
+                        .font(.system(size: 14, weight: .bold))
+                        .tracking(2)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(VeeexTheme.accent)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .shadow(color: VeeexTheme.accent.opacity(0.45), radius: 12)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button(action: onDelete) {
+                Text("ELIMINAR KEY")
+                    .font(.system(size: 12, weight: .bold))
+                    .tracking(1.5)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(VeeexTheme.surface)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(VeeexTheme.bad.opacity(0.4), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(14)
+        .background(VeeexTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(VeeexTheme.accent.opacity(0.2), lineWidth: 1)
+        )
+    }
+
+    private var editor: some View {
+        VStack(spacing: 10) {
+            TextField("NANO-XXXX-XXXX", text: $key)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .font(.system(.body, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(14)
+                .background(VeeexTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(VeeexTheme.accent.opacity(0.4), lineWidth: 1)
+                )
+                .onChange(of: key) { newValue in
+                    let normalized = VeeexKey.normalize(newValue)
+                    if normalized != newValue { key = normalized }
+                    error = nil
+                }
+
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(VeeexTheme.bad)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button(action: save) {
+                Text("GUARDAR KEY")
+                    .font(.system(size: 15, weight: .bold))
+                    .tracking(2)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(VeeexTheme.accent)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: VeeexTheme.accent.opacity(0.45), radius: 14)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func save() {
         let value = VeeexKey.normalize(key)
         guard VeeexKey.isValidFormat(value) else {
             error = "Key inválida"
@@ -403,7 +589,7 @@ struct VeeexKeyView: View {
             return
         }
         VeeexSound.play("on")
-        onActivate(value)
+        onSave(value)
     }
 }
 
@@ -412,6 +598,8 @@ struct VeeexKeyView: View {
 struct VeeexMenuView: View {
     var onExit: () -> Void
 
+    @AppStorage("veeex.key") private var storedKey = ""
+    @AppStorage("veeex.expiry") private var expiryStamp = 0.0
     @AppStorage("veeex.aim") private var aimRaw = ""
     @AppStorage("veeex.holoArmas") private var holoArmas = false
     @AppStorage("veeex.holoPersonajes") private var holoPersonajes = false
@@ -439,6 +627,7 @@ struct VeeexMenuView: View {
                     VeeexLogo(compact: true)
                         .frame(maxWidth: .infinity)
 
+                    licenseBar
                     statusBar
 
                     VeeexSection(title: "AIMBOT", subtitle: "solo uno a la vez") {
@@ -493,16 +682,34 @@ struct VeeexMenuView: View {
         }
     }
 
+    private var licenseBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "key.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(VeeexTheme.accent)
+            Text(storedKey)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(VeeexTheme.textSecondary)
+                .lineLimit(1)
+            Spacer()
+            VeeexCountdown(expiry: expiryStamp, size: 10)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(VeeexTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+
     private var statusBar: some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(applied ? Color.green : VeeexTheme.accent)
+                .fill(applied ? VeeexTheme.good : VeeexTheme.accent)
                 .frame(width: 7, height: 7)
-                .shadow(color: (applied ? Color.green : VeeexTheme.accent).opacity(0.8), radius: 6)
+                .shadow(color: (applied ? VeeexTheme.good : VeeexTheme.accent).opacity(0.8), radius: 6)
             Text(applied ? "PARCHE APLICADO" : "SIN PARCHE")
                 .font(.system(size: 10, weight: .bold))
                 .tracking(1.5)
-                .foregroundStyle(applied ? Color.green : VeeexTheme.textSecondary)
+                .foregroundStyle(applied ? VeeexTheme.good : VeeexTheme.textSecondary)
             Spacer()
         }
         .padding(.horizontal, 2)
@@ -604,7 +811,7 @@ struct VeeexMenuView: View {
         }
     }
 
-    private func run(_ label: String, _ work: @escaping () throws -> Void) {
+    private func run(_ label: String, @escaping work: () throws -> Void) {
         busy = true
         errorText = nil
         status = label
