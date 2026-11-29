@@ -420,7 +420,6 @@ struct VeeexMenuView: View {
     @State private var status: String?
     @State private var errorText: String?
     @State private var applied = false
-    @State private var showTools = false
 
     private var aim: VeeexAim? { VeeexAim(rawValue: aimRaw) }
 
@@ -479,16 +478,9 @@ struct VeeexMenuView: View {
                         .font(.footnote)
                         .foregroundStyle(VeeexTheme.textSecondary)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showTools = true } label: {
-                        Image(systemName: "wrench.and.screwdriver")
-                            .foregroundStyle(VeeexTheme.accent)
-                    }
-                }
             }
             .toolbarBackground(VeeexTheme.background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .fullScreenCover(isPresented: $showTools) { ContentView() }
             .onAppear { applied = VeeexRunner.activeReceipt() != nil }
             .alert("Error", isPresented: Binding(
                 get: { errorText != nil },
